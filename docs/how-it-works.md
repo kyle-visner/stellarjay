@@ -89,6 +89,26 @@ root, err := store.Append(stellarjay.Context{Actor: "agent"}, stellarjay.AppendO
 `OpenStore` is a local-development convenience that co-locates the key and data.
 Production processes must use `OpenStoreWithDataKey`; the server enforces this.
 
+### Many changes in one write
+
+`AppendBatchAt` saves a list of events in order, all or none. An import or a sync
+writes its changes in one call:
+
+```go
+root, err := store.CurrentRoot()
+if err != nil { /* handle error */ }
+hashes, err := store.AppendBatchAt(stellarjay.Context{Actor: "sync"}, events, root)
+```
+
+- Every event reaches the disk before the root moves to the last one, so readers
+  see the whole batch or none of it, and so does a restart after a crash.
+- If one event is refused, nothing is written and the error names that event.
+- Each event is stored on its own, so any one can be corrected, undone or erased
+  later without touching the rest.
+- The write goes through only if the root is still the one passed in.
+- Split a very large import into batches of a few thousand events. Other calls
+  wait while a batch is written.
+
 ### Lists and search
 
 Package `view` keeps the current state of a store in memory, so a Go program can

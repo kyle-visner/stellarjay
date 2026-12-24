@@ -491,12 +491,32 @@ func (s *Store) requestHashMatches(stored, requestID, requestHash string) bool {
 }
 
 func (s *Store) append(ctx Context, opts AppendOptions, expectedRoot *string) (string, error) {
-	opts.Type = strings.TrimSpace(opts.Type)
-	opts.EntityID = strings.TrimSpace(opts.EntityID)
-	opts.Command = strings.TrimSpace(opts.Command)
-	if opts.Type == "" {
-		return "", appErr(ErrValidation, "node type is required")
+	root, err := s.rootForAppend(expectedRoot)
+	if err != nil {
+		return "", err
 	}
+	node, nodeBytes, err := s.prepareNode(ctx, opts, root)
+	if err != nil {
+		return "", err
+	}
+	path := s.NodePath(node.Hash)
+	if _, err := os.Stat(path); errors.Is(err, os.ErrNotExist) {
+		if err := atomicCreateFile(path, nodeBytes, 0o600); err != nil {
+			return "", err
+		}
+	} else if err != nil {
+		return "", err
+	}
+	if err := atomicWriteFile(s.rootPath(), []byte(node.Hash+"\n"), 0o600); err != nil {
+		return "", err
+	}
+	s.indexNode(node)
+	return node.Hash, nil
+}
+
+// rootForAppend returns the current root after checking it against the index
+// and, when the caller gave one, against the root the caller expects.
+func (s *Store) rootForAppend(expectedRoot *string) (string, error) {
 	root, err := s.currentRoot()
 	if err != nil {
 		return "", err
@@ -507,17 +527,33 @@ func (s *Store) append(ctx Context, opts AppendOptions, expectedRoot *string) (s
 	if expectedRoot != nil && root != *expectedRoot {
 		return "", appErr(ErrConflict, "root changed: expected %q, current %q", *expectedRoot, root)
 	}
+	return root, nil
+}
+
+// prepareNode builds the event that follows parent, and its file contents. It
+// writes nothing.
+func (s *Store) prepareNode(ctx Context, opts AppendOptions, parent string) (Node, []byte, error) {
+	opts.Type = strings.TrimSpace(opts.Type)
+	opts.EntityID = strings.TrimSpace(opts.EntityID)
+	opts.Command = strings.TrimSpace(opts.Command)
+	if opts.Type == "" {
+		return Node{}, nil, appErr(ErrValidation, "node type is required")
+	}
+	if _, used := s.requestIndex[opts.RequestID]; used && opts.RequestID != "" {
+		// A second event with this ID would make the history unreadable.
+		return Node{}, nil, appErr(ErrConflict, "request ID was already used")
+	}
 	parents := []string{}
-	if root != "" {
-		parents = []string{root}
+	if parent != "" {
+		parents = []string{parent}
 	}
 	raw, err := json.Marshal(opts.Payload)
 	if err != nil {
-		return "", err
+		return Node{}, nil, err
 	}
 	sealed, err := encryptPayload(s.key, raw)
 	if err != nil {
-		return "", err
+		return Node{}, nil, err
 	}
 	if opts.RequestHash != "" {
 		opts.RequestHash = s.sealRequestHash(opts.RequestID, opts.RequestHash)
@@ -534,37 +570,29 @@ func (s *Store) append(ctx Context, opts AppendOptions, expectedRoot *string) (s
 	}
 	contentBytes, err := json.Marshal(content)
 	if err != nil {
-		return "", err
+		return Node{}, nil, err
 	}
 	sum := sha256.Sum256(contentBytes)
-	hash := "sha256:" + hex.EncodeToString(sum[:])
 	node := Node{
-		Schema: schemaVersion, Hash: hash, Type: opts.Type, EntityID: opts.EntityID, Parents: parents,
+		Schema: schemaVersion, Hash: "sha256:" + hex.EncodeToString(sum[:]), Type: opts.Type, EntityID: opts.EntityID, Parents: parents,
 		SealedPayload: sealed, Actor: ctx.Actor, Role: ctx.Role, Command: opts.Command, CreatedAt: created,
 		RequestID: opts.RequestID, RequestHash: opts.RequestHash,
 	}
-	path := s.NodePath(hash)
-	if _, err := os.Stat(path); errors.Is(err, os.ErrNotExist) {
-		nodeBytes, err := json.MarshalIndent(node, "", "  ")
-		if err != nil {
-			return "", err
-		}
-		if err := atomicCreateFile(path, append(nodeBytes, '\n'), 0o600); err != nil {
-			return "", err
-		}
-	} else if err != nil {
-		return "", err
+	nodeBytes, err := json.MarshalIndent(node, "", "  ")
+	if err != nil {
+		return Node{}, nil, err
 	}
-	if err := atomicWriteFile(s.rootPath(), []byte(hash+"\n"), 0o600); err != nil {
-		return "", err
-	}
-	s.historyIndex[hash] = len(s.history)
-	s.history = append(s.history, hash)
+	return node, append(nodeBytes, '\n'), nil
+}
+
+// indexNode adds an event to the in-memory history once the root covers it.
+func (s *Store) indexNode(node Node) {
+	s.historyIndex[node.Hash] = len(s.history)
+	s.history = append(s.history, node.Hash)
 	s.metadata = append(s.metadata, replayMetadata(node))
 	if node.RequestID != "" {
-		s.requestIndex[node.RequestID] = requestRecord{Hash: hash, RequestHash: node.RequestHash}
+		s.requestIndex[node.RequestID] = requestRecord{Hash: node.Hash, RequestHash: node.RequestHash}
 	}
-	return hash, nil
 }
 
 func (s *Store) NodePath(hash string) string {
