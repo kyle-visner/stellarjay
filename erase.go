@@ -743,18 +743,23 @@ func (s *Store) commitErase(ctx Context, command string, createdAt time.Time, re
 	return nil
 }
 
-// finishErasures blanks every erased event that is not blank yet.
-func (s *Store) finishErasures() error {
-	var pending []string
+// pendingErasures lists erased events that are not blank yet.
+func (s *Store) pendingErasures() []string {
 	s.erasedMu.RLock()
+	defer s.erasedMu.RUnlock()
+	var pending []string
 	for id, known := range s.erased {
 		position, ok := s.historyIndex[id]
 		if ok && (!s.metadata[position].Erased || !known.blanked(s.metadata[position])) {
 			pending = append(pending, id)
 		}
 	}
-	s.erasedMu.RUnlock()
-	for _, id := range pending {
+	return pending
+}
+
+// finishErasures blanks every erased event that is not blank yet.
+func (s *Store) finishErasures() error {
+	for _, id := range s.pendingErasures() {
 		if err := s.blank(id); err != nil {
 			return err
 		}

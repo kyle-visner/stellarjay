@@ -1,10 +1,13 @@
 package stellarjay
 
 import (
+	"archive/tar"
+	"compress/gzip"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -568,5 +571,72 @@ func TestPayloadReadsDuringErase(t *testing.T) {
 	mustErase(t, store, EraseRequest{EntityIDs: []string{"person:1"}})
 	if err := <-done; err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestSnapshotFinishesAPendingErasureFirst(t *testing.T) {
+	store := openEraseStore(t, t.TempDir())
+	hash := addFact(t, store, "person:1", value("email", "ada@example.com"))
+	request := EraseRequest{EntityIDs: []string{"person:1"}}
+	plan, err := store.PlanErase(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	failure := errors.New("disk full")
+	store.afterEraseRecord = func() error { return failure }
+	if _, err := store.Erase(eraser, request, plan.PlanID); !errors.Is(err, failure) {
+		t.Fatalf("err = %v", err)
+	}
+	backups := t.TempDir()
+
+	// No archive is written while the contents cannot be removed.
+	nodes := filepath.Dir(store.NodePath(hash))
+	hidden := nodes + "-hidden"
+	if err := os.Rename(nodes, hidden); err != nil {
+		t.Fatal(err)
+	}
+	_, createErr := store.CreateSnapshot(backups)
+	_, snapshotErr := store.Snapshot(filepath.Join(backups, "manual.tar.gz"))
+	if err := os.Rename(hidden, nodes); err != nil {
+		t.Fatal(err)
+	}
+	if createErr == nil || snapshotErr == nil {
+		t.Fatal("a snapshot succeeded with an unfinished erasure")
+	}
+	if entries, err := os.ReadDir(backups); err != nil || len(entries) != 0 {
+		t.Fatalf("archives = %v err=%v", entries, err)
+	}
+
+	info, err := store.CreateSnapshot(backups)
+	if err != nil {
+		t.Fatal(err)
+	}
+	requireBlank(t, store, hash)
+	file, err := os.Open(filepath.Join(backups, info.Path))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer file.Close()
+	compressed, err := gzip.NewReader(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	archive := tar.NewReader(compressed)
+	for {
+		header, err := archive.Next()
+		if err != nil {
+			t.Fatalf("the erased event is not in the archive: %v", err)
+		}
+		if filepath.Base(header.Name) != filepath.Base(store.NodePath(hash)) {
+			continue
+		}
+		raw, err := io.ReadAll(archive)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(string(raw), "sealed_payload") {
+			t.Fatal("the archive holds erased contents")
+		}
+		return
 	}
 }
