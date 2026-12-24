@@ -343,3 +343,30 @@ func TestReadsWhileWriting(t *testing.T) {
 	group.Wait()
 	same(t, store, v)
 }
+
+func TestViewFollowsABatch(t *testing.T) {
+	store := newStore(t)
+	assert(t, store, "business:1", "name", "Old name")
+	v := open(t, store)
+	root, err := store.CurrentRoot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var batch []stellarjay.AppendOptions
+	for i := 1; i <= 3; i++ {
+		batch = append(batch, stellarjay.AppendOptions{
+			Type: facts.EventType, EntityID: fmt.Sprintf("business:%d", i), Command: facts.CommandAssert,
+			Payload: map[string]any{"predicate": "name", "value": fmt.Sprintf("Harbor %d", i)},
+		})
+	}
+	if _, err := store.AppendBatchAt(stellarjay.Context{Actor: "sync"}, batch, root); err != nil {
+		t.Fatal(err)
+	}
+	page, err := v.Query(Query{Search: "harbor"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(page.Records) != 3 {
+		t.Fatalf("records after the batch = %+v", page.Records)
+	}
+}

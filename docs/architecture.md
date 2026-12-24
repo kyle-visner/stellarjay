@@ -63,6 +63,10 @@ This ordering means a crash can leave an unreachable node, but cannot make the
 root reference a partially written node. Snapshots include all encrypted nodes
 and refs, so an unreachable node is retained for forensic recovery.
 
+A batch written by an embedding program follows the same order. All of its node
+files and their directory are synced first, and the root then moves once, to the
+last event of the batch.
+
 At open, Stellar Jay verifies reachable history and builds lightweight in-memory
 indexes for event position and request identity. That startup work is linear in
 history size. It makes idempotent replay lookup constant-time and lets the read
