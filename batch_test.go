@@ -233,3 +233,19 @@ func BenchmarkImport(b *testing.B) {
 		}
 	})
 }
+
+func TestAppendRefusesUsedRequestID(t *testing.T) {
+	dir := t.TempDir()
+	store := openEraseStore(t, dir)
+	event := factBatch(1)[0]
+	event.RequestID, event.RequestHash = "import-1", "content"
+	if _, err := store.Append(batchWriter, event); err != nil {
+		t.Fatal(err)
+	}
+	_, err := store.Append(batchWriter, event)
+	requireCode(t, err, ErrConflict)
+	if err := store.Close(); err != nil {
+		t.Fatal(err)
+	}
+	requireVerified(t, openEraseStore(t, dir))
+}
