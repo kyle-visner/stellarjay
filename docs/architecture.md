@@ -79,6 +79,39 @@ means a damaged or key-mismatched foreign payload does not block another
 application's metadata scan or valid selected payloads. Full administrative
 verification still authenticates every reachable node and payload.
 
+## Permanent erasure
+
+An erasure removes the contents of events and keeps the chain intact:
+
+1. Stellar Jay removes leftover files of failed writes, which are outside the
+   history but may hold the same data.
+2. It appends a `stellarjay.erase` event. Its sealed payload names each erased
+   event with a digest of what will remain of it, and marks erased entities as
+   closed.
+3. It rewrites each named event without its payload and request hash, then reads
+   it back. If the process stops here, the next open finishes the work from the
+   record.
+
+Event hashes, parent links, named refs and pinned roots stay valid. An erased
+event is verified against the digest in its record in place of its content
+address, so editing one, or blanking an event that no record names, fails
+verification. The record itself is sealed with the data key and has a reserved
+type that no append can use.
+
+The type, actor, role, time, entity ID, command, request ID and parents of an
+erased event remain. `scrub_metadata` also blanks the entity ID and command.
+
+Facts are folded into current state, so removing only the newest value would make
+an older one current again. The plan includes every earlier fact that would
+resurface this way. This applies to events that use the fact payload
+conventions; an application with its own event types selects its own events.
+
+Erasing an entity closes it: later writes to it are refused, so an import cannot
+add the data back. An eraser can reopen it.
+
+Upgrade every program that opens a store before its first erasure. Earlier
+versions refuse to open a store that has one.
+
 ## Scaling boundary
 
 The reference deployment serves any number of clients through one writer per

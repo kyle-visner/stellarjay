@@ -179,6 +179,7 @@ func toolset() []tool {
 			}),
 			run: saveCheckpoint,
 		},
+		eraseTool(),
 		{
 			Name: "status", Title: "Status", ReadOnly: true,
 			Description: "Use to check that the store is reachable and healthy, whether it holds any facts yet, and which actor name your writes are attributed to. Also returns the current root.",
@@ -203,6 +204,8 @@ func explain(err error) string {
 		return "The store rejected this credential. It may be revoked or expired; ask the owner for a new agent connection."
 	case apiErr.Status == http.StatusForbidden:
 		return "This credential is not allowed to make this change: " + apiErr.Message + ". Stop; do not retry under a different type or name."
+	case apiErr.Status == http.StatusGone:
+		return "Permanently erased: " + apiErr.Message + ". Stop; do not record this data again under another ID."
 	case apiErr.Status == http.StatusTooManyRequests:
 		return "Rate limited by the store. Wait a minute before retrying."
 	case apiErr.Status == http.StatusNotFound:
@@ -391,6 +394,9 @@ func factPayload(ctx context.Context, c *client.Client, hash string) (facts.Payl
 		}
 		return facts.Payload{}, err
 	}
+	if string(payloads[hash]) == "null" {
+		return facts.Payload{}, fmt.Errorf("event %s was permanently erased or holds no fact, so it cannot be corrected or retracted", hash)
+	}
 	var p facts.Payload
 	_ = json.Unmarshal(payloads[hash], &p)
 	return p, nil
@@ -457,13 +463,16 @@ func getEntity(ctx context.Context, c *client.Client, raw json.RawMessage) (any,
 	if a.IncludeHistory != nil && !*a.IncludeHistory {
 		ent.History = []facts.Fact{}
 	}
-	other := 0
+	other, erased := 0, 0
 	for _, ev := range evs {
-		if !facts.IsFact(ev.Payload) {
+		switch {
+		case ev.Erased:
+			erased++
+		case !facts.IsFact(ev.Payload):
 			other++
 		}
 	}
-	return map[string]any{"entity_id": ent.ID, "current": ent.Current, "history": ent.History, "other_events": other, "root": root}, nil
+	return map[string]any{"entity_id": ent.ID, "current": ent.Current, "history": ent.History, "other_events": other, "erased_events": erased, "root": root}, nil
 }
 
 type window struct {
@@ -504,6 +513,7 @@ type change struct {
 	Command   string    `json:"command"`
 	Actor     string    `json:"actor"`
 	CreatedAt time.Time `json:"created_at"`
+	Erased    bool      `json:"erased,omitempty"`
 }
 
 func listChanges(ctx context.Context, c *client.Client, raw json.RawMessage) (any, error) {
@@ -537,7 +547,7 @@ func listChanges(ctx context.Context, c *client.Client, raw json.RawMessage) (an
 		if a.Actor != "" && ev.Actor != a.Actor {
 			return nil
 		}
-		matched = append(matched, change{Hash: ev.EventID, Type: ev.Type, EntityID: ev.EntityID, Command: ev.Command, Actor: ev.Actor, CreatedAt: ev.CreatedAt})
+		matched = append(matched, change{Hash: ev.EventID, Type: ev.Type, EntityID: ev.EntityID, Command: ev.Command, Actor: ev.Actor, CreatedAt: ev.CreatedAt, Erased: ev.Erased})
 		return nil
 	})
 	if err != nil {
@@ -697,6 +707,8 @@ func undoChanges(ctx context.Context, c *client.Client, raw json.RawMessage) (an
 		ev := targets[i]
 		payload := payloads[ev.EventID]
 		switch {
+		case ev.Erased:
+			skips = append(skips, skipped{Hash: ev.EventID, EntityID: ev.EntityID, Type: ev.Type, Reason: "permanently erased; it cannot be undone"})
 		case !facts.IsFact(payload):
 			skips = append(skips, skipped{Hash: ev.EventID, EntityID: ev.EntityID, Type: ev.Type, Reason: "not a fact event; undo it with the tool that wrote it"})
 		case withdrawn[ev.EventID] != "" && !planned[withdrawn[ev.EventID]]:

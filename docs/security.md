@@ -6,7 +6,8 @@
 - Role-scoped bearer credentials separate read, write, and administrative work.
   `reader`, `writer`, and `admin` stay cumulative. Optional `allow` patterns
   narrow a token without changing tokens that omit them. Optional `operator`
-  credentials manage the catalog and cannot append. Only SHA-256 digests are
+  credentials manage the catalog and cannot append. Optional `eraser` credentials
+  read and permanently erase, and cannot append; `admin` cannot erase. Only SHA-256 digests are
   stored in `auth.json`; optional RFC3339 `not_after` values make credentials
   fail closed at their expiry boundary.
 - AES-256-GCM protects payload confidentiality and authenticity on data and
@@ -37,6 +38,10 @@
 - Give each agent the narrowest role it needs. Every write is attributed to its
   credential, and a wrong fact is corrected with a new event that keeps the
   evidence.
+- Create an `eraser` token when you need one and give it a short expiry. Whoever
+  holds it can erase without further approval, so an agent that should ask first
+  gets a `reader` or `writer` token. `allow.types` limits an eraser to one
+  namespace.
 - Key migration is an offline host command that rewrites the store under the
   new key.
 

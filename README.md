@@ -61,8 +61,12 @@ loop can overwrite or delete records, and there is often no way back.
 
 Stellar Jay is built so that can't happen:
 
-- **Nothing is overwritten or deleted.** A correction or retraction is a new
-  entry, and the original stays in history.
+- **Nothing is overwritten.** A correction or retraction is a new entry, and
+  the original stays in history.
+- **Permanent erase is a separate permission.** When someone's data must be gone
+  for good, only a token with the `eraser` role can remove it, after a preview
+  of exactly what goes. The history records that it happened and still
+  verifies.
 - **Every change has a name on it.** Each agent gets its own token, so you can
   see exactly which agent changed what, and when.
 - **Any change can be undone.** Roll back everything one agent did in a time

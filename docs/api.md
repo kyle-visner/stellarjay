@@ -9,7 +9,8 @@ All responses are JSON. Routes under `/v1` require
 
 Roles are cumulative for `reader`, `writer`, and `admin`: writers can read;
 admins can read, write, and operate. `operator` is not on that ladder. It can
-manage the catalog and cannot read or append facts. Existing tokens with no
+manage the catalog and cannot read or append facts. `eraser` is not on it
+either: it can read and permanently erase, and no other role can erase. Existing tokens with no
 `allow` block keep role-wide access.
 
 An unconfigured catalog, or a configured catalog that has never been enforced,
@@ -176,6 +177,64 @@ also apply. Audit logs record the principal, observed root, selected count, and
 event identities, but never plaintext. A corrupt selected event returns
 `500 integrity_error`; corrupt events not selected do not affect the batch.
 
+An erased event has `"erased": true` and a null payload, here and in replay.
+
+## Permanent erasure
+
+Erasing removes the contents of events for good. It needs `eraser`; `admin` is
+refused. A credential with an `allow` block can erase only the types it allows.
+
+`POST /v1/erasures/preview` changes nothing:
+
+```json
+{
+  "entity_ids": ["person:42"],
+  "event_ids": ["sha256:..."],
+  "mentions": ["ada@example.com", "206-555-0100"],
+  "scrub_metadata": false,
+  "reference": "ticket-42"
+}
+```
+
+- `entity_ids` erases every event of each entity and closes it to new writes.
+  `event_ids` erases single events. Give at least one of the two.
+- `mentions` is up to 20 texts of 3 or more characters to look for in all other
+  events, ignoring case and, for phone numbers, punctuation.
+- `scrub_metadata` also blanks each event's entity ID and command.
+- `reference` is kept in history, up to 200 bytes. Do not put personal data in it.
+
+```json
+{
+  "plan_id": "plan:...",
+  "root": "sha256:...",
+  "events": [{"event_id":"sha256:...","type":"business.fact","entity_id":"person:42","actor":"crm-sync","created_at":"...","reason":"requested"}],
+  "closes_entities": ["person:42"],
+  "mentions": [{"event_id":"sha256:...","type":"business.fact","entity_id":"meeting:9","texts":[0]}],
+  "mentions_truncated": false,
+  "stray_files": 0
+}
+```
+
+`reason` is `requested`, or `would_resurface` for an earlier fact that would
+become current again if it were left. `texts` holds positions in the request's
+`mentions`. Mentions are listed, at most 500, and are not erased.
+
+`POST /v1/erasures` takes the same body plus the `plan_id` and erases exactly that
+plan. It returns `409 conflict` when the plan would now be different. Repeating a
+completed request returns `200` with `replayed: true`. The response holds
+`erased` (a count), `records` (the hashes of the `stellarjay.erase` events),
+`root`, and `local_snapshots`: `replaced`, `not_configured`, or `pending` when
+archives from before the erasure remain until the next successful snapshot.
+
+The payload of a `stellarjay.erase` event is
+`{"erased_event_ids":[...],"reference":"..."}`. A client that keeps its own copies
+drops those events. Types starting with `stellarjay.` cannot be appended.
+
+A write to a closed entity, or a retry of a write whose event was erased, returns
+`410` with code `erased`. `POST /v1/erasures/reopen` with
+`{"entity_id":"person:42"}` lets the entity be written again and restores nothing.
+It needs an `eraser` without an `allow` block.
+
 ## Named refs
 
 - `GET /v1/refs/{name}` requires `reader`.
@@ -198,6 +257,9 @@ valid node. If the current ref differs from `expected_root`, the update returns
   the configured free-space reserve and prunes the oldest managed snapshots
   after a successful write. If post-write retention cleanup fails, the durable
   archive still returns `201`; the server logs the cleanup failure for operators.
+- `GET /v1/admin/erasures` requires `admin`. It returns every erasure in the
+  store, sealed with the data key, for `stellarjay-server apply-erasures` to
+  repeat on a restored store.
 - `GET /v1/admin/check-root?root=sha256:...` requires `admin`. It returns `200`
   when the supplied off-host pin is the live root or an ancestor and
   `409 integrity_error` when it is absent.

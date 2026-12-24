@@ -35,6 +35,7 @@ const (
 	ErrIntegrity  ErrorCode = "integrity_error"
 	ErrCapacity   ErrorCode = "capacity_exceeded"
 	ErrRateLimit  ErrorCode = "rate_limited"
+	ErrErased     ErrorCode = "erased"
 )
 
 type AppError struct {
@@ -60,11 +61,24 @@ type Store struct {
 	metadata     []Node
 	historyIndex map[string]int
 	requestIndex map[string]requestRecord
+
+	// erased has its own lock because payload reads run without mu.
+	erasedMu sync.RWMutex
+	erased   map[string]erasure
+	// The fields below follow the erase records and are guarded by mu.
+	closedEntities map[string]map[string]bool // salt -> entity tokens
+	entitySalt     string
+	erasePlans     map[string]EraseResult
+	finishedPlans  map[string]bool
+	lastErasure    time.Time
+	// afterEraseRecord lets tests stop between recording and blanking.
+	afterEraseRecord func() error
 }
 
 type requestRecord struct {
 	Hash        string
 	RequestHash string
+	Erased      bool
 }
 
 type EventPage struct {
@@ -83,7 +97,9 @@ type EventPage struct {
 // opaque value and must not derive storage paths from it.
 type EventPayload struct {
 	EventID string
+	// Payload is JSON null when Erased is true.
 	Payload []byte
+	Erased  bool
 }
 
 type Context struct {
@@ -115,6 +131,9 @@ type Node struct {
 	CreatedAt     time.Time         `json:"created_at"`
 	RequestID     string            `json:"request_id,omitempty"`
 	RequestHash   string            `json:"request_hash,omitempty"`
+	// Erased reports that the contents were permanently erased. It comes from
+	// the history's erase records, never from the node file.
+	Erased bool `json:"-"`
 }
 
 type nodeContent struct {
@@ -162,6 +181,7 @@ func openStore(dir, encodedKey string, requireExplicitKey bool) (*Store, error) 
 	s := &Store{
 		dir: dir, now: func() time.Time { return time.Now().UTC() },
 		historyIndex: make(map[string]int), requestIndex: make(map[string]requestRecord),
+		erased: make(map[string]erasure),
 	}
 	for _, child := range []string{"objects/nodes", "refs/named", "keys"} {
 		path := filepath.Join(dir, child)
@@ -228,7 +248,21 @@ func (s *Store) rebuildIndexes() error {
 	s.metadata = make([]Node, 0, len(nodes))
 	s.historyIndex = make(map[string]int, len(nodes))
 	s.requestIndex = make(map[string]requestRecord)
+	s.closedEntities = make(map[string]map[string]bool)
+	s.erasePlans = make(map[string]EraseResult)
+	s.finishedPlans = make(map[string]bool)
+	var unfinished []string
 	for i, node := range nodes {
+		if isEraseRecord(node) {
+			record, err := s.decodeEraseRecord(node)
+			if err != nil {
+				return err
+			}
+			s.applyRecordState(record, node)
+		}
+		if known, ok := s.erasureOf(node.Hash); ok && !known.blanked(node) {
+			unfinished = append(unfinished, node.Hash)
+		}
 		s.history = append(s.history, node.Hash)
 		s.metadata = append(s.metadata, replayMetadata(node))
 		s.historyIndex[node.Hash] = i
@@ -238,7 +272,12 @@ func (s *Store) rebuildIndexes() error {
 		if existing, ok := s.requestIndex[node.RequestID]; ok {
 			return appErr(ErrIntegrity, "duplicate request ID %s in nodes %s and %s", node.RequestID, existing.Hash, node.Hash)
 		}
-		s.requestIndex[node.RequestID] = requestRecord{Hash: node.Hash, RequestHash: node.RequestHash}
+		s.requestIndex[node.RequestID] = requestRecord{Hash: node.Hash, RequestHash: node.RequestHash, Erased: node.Erased}
+	}
+	for _, hash := range unfinished {
+		if err := s.blank(hash); err != nil {
+			return err
+		}
 	}
 	return nil
 }
@@ -338,6 +377,9 @@ func (s *Store) VerifyAll() (root string, nodes int, err error) {
 		if readErr != nil {
 			return root, nodes, readErr
 		}
+		if known, ok := s.erasureOf(hash); ok && !known.blanked(node) {
+			return root, nodes, appErr(ErrIntegrity, "erased node %s still has contents", hash)
+		}
 		if _, payloadErr := s.nodePayload(node); payloadErr != nil {
 			return root, nodes, payloadErr
 		}
@@ -367,12 +409,25 @@ func (s *Store) currentRoot() (string, error) {
 func (s *Store) Append(ctx Context, opts AppendOptions) (string, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if err := s.checkWritable(opts); err != nil {
+		return "", err
+	}
 	return s.append(ctx, opts, nil)
 }
 
 // AppendAt appends only when expectedRoot is still the current root. Passing an
 // empty expectedRoot is how a caller safely creates the first node in a store.
 func (s *Store) AppendAt(ctx Context, opts AppendOptions, expectedRoot string) (string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := s.checkWritable(opts); err != nil {
+		return "", err
+	}
+	return s.append(ctx, opts, &expectedRoot)
+}
+
+// appendMigrated is AppendAt for history that was already accepted once.
+func (s *Store) appendMigrated(ctx Context, opts AppendOptions, expectedRoot string) (string, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.append(ctx, opts, &expectedRoot)
@@ -394,6 +449,9 @@ func (s *Store) AppendIdempotent(ctx Context, opts AppendOptions, expectedRoot, 
 	defer s.mu.Unlock()
 
 	if record, ok := s.requestIndex[requestID]; ok {
+		if record.Erased {
+			return "", false, appErr(ErrErased, "the event this request wrote was permanently erased; do not write it again")
+		}
 		for _, candidate := range append([]string{requestHash}, equivalentHashes...) {
 			if candidate != "" && s.requestHashMatches(record.RequestHash, requestID, candidate) {
 				return record.Hash, true, nil
@@ -402,6 +460,9 @@ func (s *Store) AppendIdempotent(ctx Context, opts AppendOptions, expectedRoot, 
 		return "", false, appErr(ErrConflict, "request ID was already used for different content")
 	}
 
+	if err := s.checkWritable(opts); err != nil {
+		return "", false, err
+	}
 	opts.RequestID = requestID
 	opts.RequestHash = requestHash
 	hash, err := s.append(ctx, opts, &expectedRoot)
@@ -526,6 +587,14 @@ func (s *Store) readNode(hash string) (Node, error) {
 	if node.Hash != hash {
 		return node, appErr(ErrIntegrity, "node address %s contains node %s", hash, node.Hash)
 	}
+	erased, err := s.checkErased(node)
+	if err != nil {
+		return node, err
+	}
+	if erased {
+		node.Erased = true
+		return node, nil
+	}
 	if err := verifyNode(node); err != nil {
 		return node, err
 	}
@@ -536,7 +605,7 @@ func replayMetadata(node Node) Node {
 	return Node{
 		Schema: node.Schema, Hash: node.Hash, Type: node.Type, EntityID: node.EntityID,
 		Parents: append([]string(nil), node.Parents...), Actor: node.Actor, Role: node.Role,
-		Command: node.Command, CreatedAt: node.CreatedAt, RequestID: node.RequestID,
+		Command: node.Command, CreatedAt: node.CreatedAt, RequestID: node.RequestID, Erased: node.Erased,
 	}
 }
 
@@ -578,6 +647,11 @@ func (s *Store) nodesFromRoot(root string) ([]Node, error) {
 		node, err := s.readNode(root)
 		if err != nil {
 			return nil, err
+		}
+		if isEraseRecord(node) {
+			if err := s.learnErasures(node); err != nil {
+				return nil, err
+			}
 		}
 		reversed = append(reversed, node)
 		if len(node.Parents) == 0 {
@@ -745,7 +819,8 @@ func (s *Store) eventPayloadsWithReader(eventIDs []string, observedRoot string, 
 			return nil, appErr(ErrCapacity, "payload response exceeds the configured size limit")
 		}
 		payloadBytes += int64(len(payload))
-		result = append(result, EventPayload{EventID: eventID, Payload: payload})
+		_, erased := s.erasureOf(eventID)
+		result = append(result, EventPayload{EventID: eventID, Payload: payload, Erased: erased})
 	}
 	return result, nil
 }
@@ -786,6 +861,8 @@ func (s *Store) selectPayloadEventIDs(eventIDs []string, observedRoot string) ([
 	return selected, nil
 }
 
+// NodePayload returns the plaintext payload of a node. An erased node has the
+// payload null.
 func (s *Store) NodePayload(node Node) ([]byte, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
@@ -793,6 +870,16 @@ func (s *Store) NodePayload(node Node) ([]byte, error) {
 }
 
 func (s *Store) nodePayload(node Node) ([]byte, error) {
+	if _, erased := s.erasureOf(node.Hash); erased {
+		return append([]byte(nil), erasedPayload...), nil
+	}
+	if isEraseRecord(node) {
+		record, err := s.decodeEraseRecord(node)
+		if err != nil {
+			return nil, err
+		}
+		return publicErasePayload(record)
+	}
 	if node.SealedPayload != nil {
 		return decryptPayload(s.key, node.SealedPayload)
 	}

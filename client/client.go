@@ -118,17 +118,20 @@ func loopbackHost(host string) bool {
 
 // Event is one entry of the history as returned by GET /v1/events.
 type Event struct {
-	EventID   string          `json:"event_id"`
-	Hash      string          `json:"hash"`
-	Type      string          `json:"type"`
-	EntityID  string          `json:"entity_id,omitempty"`
-	Parents   []string        `json:"parents"`
-	Actor     string          `json:"actor"`
-	Role      string          `json:"role"`
-	Command   string          `json:"command"`
-	CreatedAt time.Time       `json:"created_at"`
-	RequestID string          `json:"request_id,omitempty"`
-	Payload   json.RawMessage `json:"payload,omitempty"`
+	EventID   string    `json:"event_id"`
+	Hash      string    `json:"hash"`
+	Type      string    `json:"type"`
+	EntityID  string    `json:"entity_id,omitempty"`
+	Parents   []string  `json:"parents"`
+	Actor     string    `json:"actor"`
+	Role      string    `json:"role"`
+	Command   string    `json:"command"`
+	CreatedAt time.Time `json:"created_at"`
+	RequestID string    `json:"request_id,omitempty"`
+	// Erased marks an event whose contents were permanently erased. Its
+	// payload, when asked for, is null.
+	Erased  bool            `json:"erased,omitempty"`
+	Payload json.RawMessage `json:"payload,omitempty"`
 }
 
 // Ready checks GET /health/ready.
@@ -325,11 +328,12 @@ func (c *Client) PutRef(ctx context.Context, name, root, expectedRoot string) er
 	return c.do(ctx, http.MethodPut, "/v1/refs/"+url.PathEscape(name), raw, "", nil)
 }
 
-// do sends one request. Reads, payload selection and appends with an
-// Idempotency-Key are retried on transport errors and 5xx responses, because
+// do sends one request. Reads, payload selection, erasures (which
+// carry a plan ID) and appends with an Idempotency-Key are retried on transport errors and 5xx responses, because
 // repeating them cannot change the result.
 func (c *Client) do(ctx context.Context, method, path string, body []byte, idempotencyKey string, result any) error {
-	retryable := method == http.MethodGet || idempotencyKey != "" || path == "/v1/events/payloads"
+	retryable := method == http.MethodGet || idempotencyKey != "" || path == "/v1/events/payloads" ||
+		path == erasePath || path == erasePath+"/preview"
 	var lastErr error
 	for attempt := 0; attempt < 3; attempt++ {
 		if attempt > 0 {
@@ -400,6 +404,8 @@ func decodeError(status int, data []byte) error {
 	}
 	code := "internal_error"
 	switch {
+	case status == http.StatusGone:
+		code = "erased"
 	case status == http.StatusUnauthorized || status == http.StatusForbidden:
 		code = "permission_denied"
 	case status == http.StatusNotFound:

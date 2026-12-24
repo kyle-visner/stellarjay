@@ -46,10 +46,12 @@ func main() {
 		err = catalogCommand()
 	case "migrate-key":
 		err = migrateKey()
+	case "apply-erasures":
+		err = applyErasures()
 	case "init":
 		err = initSecrets()
 	default:
-		err = fmt.Errorf("unknown command %q (expected serve, healthcheck, hash-token, add-token, revoke-token, catalog, migrate-key, or init)", command)
+		err = fmt.Errorf("unknown command %q (expected serve, healthcheck, hash-token, add-token, revoke-token, catalog, migrate-key, apply-erasures, or init)", command)
 	}
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "stellarjay-server:", err)
@@ -348,6 +350,36 @@ func migrateKey() error {
 		}
 	}
 	return err
+}
+
+// applyErasures repeats an exported erasure list on a restored store before it
+// is put into service.
+func applyErasures() error {
+	if len(os.Args) != 5 {
+		return fmt.Errorf("usage: stellarjay-server apply-erasures DATA_DIR KEY_FILE ERASURES_FILE")
+	}
+	key, err := os.ReadFile(os.Args[3])
+	if err != nil {
+		return fmt.Errorf("read key file: %w", err)
+	}
+	list, err := os.ReadFile(os.Args[4])
+	if err != nil {
+		return fmt.Errorf("read erasure list: %w", err)
+	}
+	// Opening a mistyped path would create an empty store there.
+	if _, err := os.Stat(filepath.Join(os.Args[2], "refs", "root")); err != nil {
+		return fmt.Errorf("%s does not hold a store: %w", os.Args[2], err)
+	}
+	store, err := stellarjay.OpenStoreWithDataKey(os.Args[2], strings.TrimSpace(string(key)))
+	if err != nil {
+		return fmt.Errorf("open store: %w", err)
+	}
+	defer store.Close()
+	result, err := store.ApplyErasures(stellarjay.Context{Actor: "apply-erasures"}, list)
+	if err != nil {
+		return err
+	}
+	return json.NewEncoder(os.Stdout).Encode(result)
 }
 
 func initSecrets() error {

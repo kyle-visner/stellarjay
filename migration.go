@@ -98,13 +98,28 @@ func (s *Store) migrateDataKey(
 		if err != nil {
 			return KeyMigrationInfo{}, err
 		}
+		if isEraseRecord(node) {
+			record, err := s.decodeEraseRecord(node)
+			if err != nil {
+				return KeyMigrationInfo{}, err
+			}
+			newHash, err := destination.migrateEraseRecord(record, node, rootMap)
+			if err != nil {
+				return KeyMigrationInfo{}, err
+			}
+			rootMap[hash] = newHash
+			newRoot = newHash
+			continue
+		}
+		// An erased event is copied with the payload null, and its erase record
+		// blanks it again.
 		payload, err := s.nodePayload(node)
 		if err != nil {
 			return KeyMigrationInfo{}, err
 		}
 		// The destination seals each request hash again under the new key, so
 		// neither an unkeyed hash nor one sealed under the old key is copied.
-		newHash, err := destination.AppendAt(Context{Actor: node.Actor, Role: node.Role}, AppendOptions{
+		newHash, err := destination.appendMigrated(Context{Actor: node.Actor, Role: node.Role}, AppendOptions{
 			Type: node.Type, EntityID: node.EntityID, Command: node.Command,
 			Payload: json.RawMessage(payload), CreatedAt: node.CreatedAt,
 			RequestID: node.RequestID, RequestHash: node.RequestHash,

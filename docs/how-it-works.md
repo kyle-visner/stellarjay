@@ -46,8 +46,9 @@ Each event address depends on the event before it. Changing old content changes
 the hashes that follow, so an off-host copy of the root can detect rewritten or
 replaced history.
 
-Corrections, retractions, and approvals are new events, never edits. The hosted
-API has no update or delete path for history, and callers cannot choose their own
+Corrections, retractions, and approvals are new events, never edits. The one
+exception is a [permanent erasure](architecture.md#permanent-erasure), which
+needs its own role and leaves a record. Callers cannot choose their own
 identity. One writer process serializes writes for each data volume, and many agents
 share that process.
 
@@ -61,7 +62,8 @@ tools, APIs, and automated workflows.
 
 - One process owns each writable data volume.
 - Caddy handles HTTPS; bearer credentials provide `reader`, `writer`, or `admin`
-  access. An optional `operator` role manages the catalog and cannot append.
+  access. An optional `operator` role manages the catalog and cannot append. An
+  optional `eraser` role reads and permanently erases.
 - Omitted token scopes and an unconfigured catalog preserve open writes. A
   scoped token, or an enforced catalog, rejects appends outside that boundary.
 - Payloads are encrypted at rest, with the data key stored outside the volume
@@ -86,3 +88,17 @@ root, err := store.Append(stellarjay.Context{Actor: "agent"}, stellarjay.AppendO
 
 `OpenStore` is a local-development convenience that co-locates the key and data.
 Production processes must use `OpenStoreWithDataKey`; the server enforces this.
+
+To erase permanently from an embedded store, call `PlanErase`, show or check the
+plan, then pass its `PlanID` to `Erase`:
+
+```go
+request := stellarjay.EraseRequest{EntityIDs: []string{"person:42"}, Mentions: []string{"ada@example.com"}}
+plan, err := store.PlanErase(request)
+if err != nil { /* handle error */ }
+result, err := store.Erase(stellarjay.Context{Actor: "kyle"}, request, plan.PlanID)
+```
+
+The library does not check roles, so the calling program decides who may erase.
+Take a snapshot afterwards, discard the older ones, and keep the result of
+`ExportErasures` with your backups.

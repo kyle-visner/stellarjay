@@ -10,7 +10,7 @@ Stellar Jay is the source of truth. Connect agents with the one MCP server below
 {"mcpServers": {"aviansuite": {"command": "stellarjay-mcp", "env": {"STELLARJAY_URL": "https://THIS-HOST", "STELLARJAY_TOKEN": "writer-token"}}}}
 ```
 
-Install with `go install github.com/kyle-visner/stellarjay/cmd/stellarjay-mcp@latest`. Tools: record_fact, correct_fact, retract_fact, get_entity, list_changes, undo_changes, save_checkpoint, status. Details: https://github.com/kyle-visner/stellarjay/blob/main/docs/mcp.md
+Install with `go install github.com/kyle-visner/stellarjay/cmd/stellarjay-mcp@latest`. Tools: record_fact, correct_fact, retract_fact, get_entity, list_changes, undo_changes, save_checkpoint, erase_data, status. Details: https://github.com/kyle-visner/stellarjay/blob/main/docs/mcp.md
 
 ## Connect
 
@@ -64,7 +64,7 @@ Minimum write:
 3. On `409 conflict`, re-read root and reconcile. Do not mint a new idempotency key for the same operation.
 4. Replay with `GET /v1/events`. Payloads are omitted until `POST /v1/events/payloads`.
 
-There is no update or delete. Corrections are new events.
+There is no update. Corrections are new events. Permanent erasure needs a token with the `eraser` role: preview with `POST /v1/erasures/preview`, then repeat with its `plan_id` on `POST /v1/erasures`.
 
 ## Do not
 

@@ -255,6 +255,9 @@
           },
           "503": {
             "$ref": "#/components/responses/Error"
+          },
+          "410": {
+            "$ref": "#/components/responses/Error"
           }
         }
       }
@@ -439,6 +442,202 @@
             "$ref": "#/components/responses/Error"
           },
           "415": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/v1/erasures/preview": {
+      "post": {
+        "operationId": "previewErasure",
+        "summary": "Preview a permanent erasure",
+        "description": "Requires eraser. Changes nothing. Lists the events that would be erased, including earlier facts that would become current again, and other events that contain the given texts.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EraseRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "What would be erased",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErasePlan"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Error"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/v1/erasures": {
+      "post": {
+        "operationId": "erase",
+        "summary": "Erase permanently",
+        "description": "Requires eraser. Cannot be undone. Send the previewed request with its plan_id. Returns 409 when the plan would now be different. Repeating a completed request returns the first result with replayed true.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/EraseRequest"
+                  },
+                  {
+                    "type": "object",
+                    "required": [
+                      "plan_id"
+                    ],
+                    "properties": {
+                      "plan_id": {
+                        "type": "string"
+                      }
+                    }
+                  }
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Erased",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EraseResult"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Error"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error"
+          },
+          "409": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/v1/erasures/reopen": {
+      "post": {
+        "operationId": "reopenEntity",
+        "summary": "Let an erased entity be written again",
+        "description": "Requires eraser without an allow block. Restores nothing.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "entity_id"
+                ],
+                "properties": {
+                  "entity_id": {
+                    "type": "string"
+                  },
+                  "reference": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Reopened",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "entity_id": {
+                      "type": "string"
+                    },
+                    "root": {
+                      "$ref": "#/components/schemas/Hash"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Error"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/v1/admin/erasures": {
+      "get": {
+        "operationId": "exportErasures",
+        "summary": "Export the erasure list for restores",
+        "description": "Requires admin. Returns every erasure sealed with the data key, for stellarjay-server apply-erasures.",
+        "responses": {
+          "200": {
+            "description": "Sealed erasure list",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "algorithm": {
+                      "type": "string"
+                    },
+                    "nonce": {
+                      "type": "string"
+                    },
+                    "ciphertext": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Error"
+          },
+          "403": {
             "$ref": "#/components/responses/Error"
           }
         }
@@ -751,7 +950,8 @@
                         "not_found",
                         "rate_limited",
                         "integrity_error",
-                        "capacity_exceeded"
+                        "capacity_exceeded",
+                        "erased"
                       ]
                     },
                     "message": {
@@ -869,6 +1069,10 @@
           "request_id": {
             "type": "string"
           },
+          "erased": {
+            "type": "boolean",
+            "description": "The contents were permanently erased; the payload is null."
+          },
           "payload": {}
         }
       },
@@ -886,6 +1090,147 @@
           },
           "has_more": {
             "type": "boolean"
+          }
+        }
+      },
+      "EraseRequest": {
+        "type": "object",
+        "description": "Give entity_ids, event_ids or both.",
+        "properties": {
+          "entity_ids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "event_ids": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Hash"
+            }
+          },
+          "mentions": {
+            "type": "array",
+            "maxItems": 20,
+            "items": {
+              "type": "string",
+              "minLength": 3
+            }
+          },
+          "scrub_metadata": {
+            "type": "boolean"
+          },
+          "reference": {
+            "type": "string",
+            "maxLength": 200
+          }
+        }
+      },
+      "ErasePlan": {
+        "type": "object",
+        "properties": {
+          "plan_id": {
+            "type": "string"
+          },
+          "root": {
+            "$ref": "#/components/schemas/Hash"
+          },
+          "events": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "event_id": {
+                  "$ref": "#/components/schemas/Hash"
+                },
+                "type": {
+                  "type": "string"
+                },
+                "entity_id": {
+                  "type": "string"
+                },
+                "actor": {
+                  "type": "string"
+                },
+                "created_at": {
+                  "type": "string",
+                  "format": "date-time"
+                },
+                "reason": {
+                  "type": "string",
+                  "enum": [
+                    "requested",
+                    "would_resurface"
+                  ]
+                }
+              }
+            }
+          },
+          "closes_entities": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "mentions": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "event_id": {
+                  "$ref": "#/components/schemas/Hash"
+                },
+                "type": {
+                  "type": "string"
+                },
+                "entity_id": {
+                  "type": "string"
+                },
+                "texts": {
+                  "type": "array",
+                  "items": {
+                    "type": "integer"
+                  }
+                }
+              }
+            }
+          },
+          "mentions_truncated": {
+            "type": "boolean"
+          },
+          "stray_files": {
+            "type": "integer"
+          }
+        }
+      },
+      "EraseResult": {
+        "type": "object",
+        "properties": {
+          "plan_id": {
+            "type": "string"
+          },
+          "root": {
+            "$ref": "#/components/schemas/Hash"
+          },
+          "records": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Hash"
+            }
+          },
+          "erased": {
+            "type": "integer"
+          },
+          "replayed": {
+            "type": "boolean"
+          },
+          "local_snapshots": {
+            "type": "string",
+            "enum": [
+              "replaced",
+              "not_configured",
+              "pending"
+            ]
           }
         }
       }

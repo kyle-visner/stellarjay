@@ -157,6 +157,42 @@ go run ./cmd/stellarjay-server catalog enforce /var/lib/stellarjay/catalog.json 
 it. After the first install, appends of types or commands that are not listed
 fail with `403` for writers and for admin.
 
+## Permanent erasure
+
+Create a short-lived eraser token, recreate Stellar Jay to load it, and preview
+first:
+
+```sh
+go run ./cmd/stellarjay-server add-token \
+  ./secrets/auth.json eraser-ticket-42 eraser "$NOT_AFTER_RFC3339"
+
+curl -fsS -X POST "$STELLARJAY_URL/v1/erasures/preview" \
+  -H "Authorization: Bearer $STELLARJAY_ERASER_TOKEN" \
+  -H "Content-Type: application/json" \
+  --data '{"entity_ids":["person:42"],"mentions":["ada@example.com"],"reference":"ticket-42"}'
+```
+
+Send the same body with the returned `plan_id` to `/v1/erasures`. Then:
+
+1. Check `local_snapshots`. `replaced` means a new snapshot was taken and every
+   managed archive from before the erasure was removed. `pending` means that did
+   not finish; fix the cause in the log and take a snapshot.
+2. Export the erasure list and store it with the off-host backups:
+
+   ```sh
+   curl -fsS -H "Authorization: Bearer $STELLARJAY_ADMIN_TOKEN" \
+     "$STELLARJAY_URL/v1/admin/erasures" > erasures.json
+   ```
+
+   It is sealed with the data key and holds no erased contents. Export it with
+   every backup, so the newest list is always at hand.
+3. Copy the new snapshot off-host. Off-host archives from before the erasure
+   still hold the data until your retention removes them. To make them unreadable
+   sooner, migrate to a new data key and destroy the old key.
+
+Erase the data in the source system too, and in any application that keeps its
+own copy.
+
 ## Data-key migration after compromise
 
 Migration is offline and writes a new store; it never edits the source. New
@@ -209,10 +245,19 @@ Always restore into a new empty volume first:
 2. Extract the archive into a new empty data volume. The archive contains
    `objects/` and `refs/`; it intentionally contains no `keys/` directory.
 3. Mount the original data-key secret and the desired auth file.
-4. Start Stellar Jay without exposing it publicly and wait for readiness.
-5. Call `/v1/admin/verify`, compare the returned root with the off-host backup
-   record, and read representative facts.
-6. Only then switch traffic or DNS to the restored instance.
+4. Apply the newest exported erasure list, so that data erased after the archive
+   was taken does not come back:
+
+   ```sh
+   go run ./cmd/stellarjay-server apply-erasures \
+     /srv/stellarjay-restored /run/keys/data_key erasures.json
+   ```
+
+   It adds an erase event when there is something to erase, which moves the root.
+5. Start Stellar Jay without exposing it publicly and wait for readiness.
+6. Call `/v1/admin/verify`, confirm with `/v1/admin/check-root` that the root in
+   the off-host backup record is in the history, and read representative facts.
+7. Only then switch traffic or DNS to the restored instance.
 
 Never test restoration by overwriting the only production volume.
 

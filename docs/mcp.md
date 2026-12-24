@@ -61,13 +61,15 @@ on their own.
 | `list_changes` | What changed in a time window, by agent or entity | no |
 | `undo_changes` | Preview, then reverse everything an agent did in a window, or restore a checkpoint | yes |
 | `save_checkpoint` | Name the current state, such as `before-import`, to restore with `undo_changes` | yes |
+| `erase_data` | Preview, then permanently erase entities or events. Needs an `eraser` token | yes |
 | `status` | Store health, current root, whether it holds any facts, and the caller's actor name | no |
 
 Every tool declares `readOnlyHint`, `destructiveHint` and `openWorldHint`.
 Fact writes are marked `destructiveHint: false`: nothing is overwritten or
 deleted, so an undo is itself a new change that can be undone.
 `save_checkpoint` is marked `destructiveHint: true`, because saving an
-existing name moves that checkpoint to the current state.
+existing name moves that checkpoint to the current state. `erase_data` is marked
+`destructiveHint: true`, because an erasure is permanent.
 
 ## How writes work
 
@@ -109,6 +111,13 @@ passes the same `checkpoint` with that `until` and `plan_id`. When an undo
 reverses a retraction, it also reverses the fact that retraction withdrew if
 that fact is in the same undo, so a fact added and retracted inside the window
 stays gone.
+
+`erase_data` is a preview unless `confirm: true` is passed with the `plan_id` the
+preview returned. The preview lists the events that would go, earlier values that
+would otherwise become current again, and other events that mention the given
+texts. A writer token is refused. To let an agent erase, add a second server entry
+whose `STELLARJAY_TOKEN` is an `eraser` token; that entry can read and erase, and
+cannot record facts.
 
 `status` reports `empty: true` until the store holds a business fact, so
 setup events such as a workspace being initialized do not count. Hosts can

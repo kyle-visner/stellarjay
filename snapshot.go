@@ -12,6 +12,9 @@ import (
 	"time"
 )
 
+// SnapshotTimeFormat is the UTC timestamp in the name of a managed snapshot.
+const SnapshotTimeFormat = "20060102T150405.000000000Z"
+
 type SnapshotInfo struct {
 	Path      string    `json:"path"`
 	Root      string    `json:"root"`
@@ -42,7 +45,7 @@ func (s *Store) CreateSnapshot(dir string) (SnapshotInfo, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	created := s.now().UTC()
-	name := fmt.Sprintf("stellarjay-%s.tar.gz", created.Format("20060102T150405.000000000Z"))
+	name := fmt.Sprintf("stellarjay-%s.tar.gz", created.Format(SnapshotTimeFormat))
 	info, err := s.snapshot(filepath.Join(dir, name), created)
 	if err != nil {
 		return SnapshotInfo{}, err

@@ -28,6 +28,9 @@ type Allow struct {
 }
 
 func roleSatisfies(have, minimum Role) bool {
+	if minimum == RoleEraser || have == RoleEraser {
+		return have == RoleEraser && (minimum == RoleEraser || minimum == RoleReader)
+	}
 	if have == RoleAdmin {
 		return true
 	}
@@ -171,6 +174,20 @@ func (allow *Allow) authorizeAppend(eventType, command string) error {
 		}
 	}
 	return fmt.Errorf("credential is not allowed to append command %q", command)
+}
+
+// authorizeErase applies the type patterns to an erasure. Commands do not
+// matter: they limit what may be written, not what an event was written with.
+func (allow *Allow) authorizeErase(eventType string) error {
+	if allow == nil {
+		return nil
+	}
+	for _, pattern := range allow.Types {
+		if typeAllowed(pattern, eventType) {
+			return nil
+		}
+	}
+	return fmt.Errorf("credential is not allowed to erase type %q", eventType)
 }
 
 func (allow *Allow) authorizeRef(name string) error {

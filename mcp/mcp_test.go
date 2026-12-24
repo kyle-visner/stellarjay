@@ -23,23 +23,28 @@ import (
 )
 
 // harness runs a real Stellar Jay server in-process with two writer
-// credentials, so tests exercise the MCP tools end to end over HTTP.
+// credentials and an eraser, so tests exercise the MCP tools end to end over HTTP.
 type harness struct {
 	t      *testing.T
 	srv    *mcp.Server
 	agentA *client.Client
 	agentB *client.Client
+	eraser *client.Client
 	store  *stellarjay.Store
 	id     int
 }
 
 func newHarness(t *testing.T) *harness {
 	t.Helper()
-	tokens := map[string]string{"agent-a": strings.Repeat("a", 64), "agent-b": strings.Repeat("b", 64)}
+	tokens := map[string]string{"agent-a": strings.Repeat("a", 64), "agent-b": strings.Repeat("b", 64), "eraser": strings.Repeat("e", 64)}
 	var records []map[string]string
 	for id, token := range tokens {
 		sum := sha256.Sum256([]byte(token))
-		records = append(records, map[string]string{"id": id, "role": "writer", "sha256": hex.EncodeToString(sum[:])})
+		role := "writer"
+		if id == "eraser" {
+			role = "eraser"
+		}
+		records = append(records, map[string]string{"id": id, "role": role, "sha256": hex.EncodeToString(sum[:])})
 	}
 	raw, _ := json.Marshal(map[string]any{"tokens": records})
 	authPath := filepath.Join(t.TempDir(), "auth.json")
@@ -69,7 +74,11 @@ func newHarness(t *testing.T) *harness {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return &harness{t: t, srv: mcp.NewServer(), agentA: a, agentB: b, store: store}
+	e, err := client.New(ts.URL, tokens["eraser"], client.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &harness{t: t, srv: mcp.NewServer(), agentA: a, agentB: b, eraser: e, store: store}
 }
 
 // call invokes a tool and returns its structured result, failing the test if
@@ -134,7 +143,7 @@ func TestToolsListAdvertisesSafeWriteHints(t *testing.T) {
 	if err := json.Unmarshal(raw, &list); err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"record_fact", "correct_fact", "retract_fact", "get_entity", "list_changes", "undo_changes", "save_checkpoint", "status"}
+	want := []string{"record_fact", "correct_fact", "retract_fact", "get_entity", "list_changes", "undo_changes", "save_checkpoint", "erase_data", "status"}
 	if len(list.Tools) != len(want) {
 		t.Fatalf("tools = %d, want %d", len(list.Tools), len(want))
 	}
@@ -147,7 +156,7 @@ func TestToolsListAdvertisesSafeWriteHints(t *testing.T) {
 				t.Fatalf("tool %s must set %s as a boolean: %v", tool.Name, hint, tool.Annotations)
 			}
 		}
-		destructive := tool.Name == "save_checkpoint"
+		destructive := tool.Name == "save_checkpoint" || tool.Name == "erase_data"
 		if tool.Annotations["destructiveHint"] != destructive {
 			t.Fatalf("tool %s destructiveHint = %v, want %v", tool.Name, tool.Annotations["destructiveHint"], destructive)
 		}
@@ -516,5 +525,47 @@ func TestStatusEmptyIgnoresSetupEventsAndReportsActor(t *testing.T) {
 	out, isErr := h.callCtx(mcp.WithActor(context.Background(), "agent-claude-code-ops-writer-8f0b45"), h.agentA, "status", nil)
 	if isErr || out["actor"] != "agent-claude-code-ops-writer-8f0b45" {
 		t.Fatalf("status should report the actor the host named: %v", out)
+	}
+}
+
+func TestEraseDataPreviewsThenErases(t *testing.T) {
+	h := newHarness(t)
+	hash := h.call(h.agentA, "record_fact", map[string]any{"entity_id": "person:1", "predicate": "email", "value": "ada@example.com", "operation_id": "erase-test-1"})["hash"].(string)
+	h.call(h.agentA, "record_fact", map[string]any{"entity_id": "meeting:1", "predicate": "note", "value": "Called ada@example.com", "operation_id": "erase-test-2"})
+	args := map[string]any{"entity_ids": []string{"person:1"}, "mentions": []string{"ada@example.com"}}
+	if out, isErr := h.callRaw(h.agentA, "erase_data", args); !isErr {
+		t.Fatalf("a writer previewed an erasure: %v", out)
+	}
+	plan := h.call(h.eraser, "erase_data", args)
+	if plan["dry_run"] != true || plan["count"].(float64) != 1 || len(plan["mentions"].([]any)) != 1 {
+		t.Fatalf("plan = %v", plan)
+	}
+	args["confirm"] = true
+	if out, isErr := h.callRaw(h.eraser, "erase_data", args); !isErr {
+		t.Fatalf("confirmed without a plan_id: %v", out)
+	}
+	args["plan_id"] = plan["plan_id"]
+	readOnly := mcp.WithReadOnly(context.Background(), "expired")
+	if out, isErr := h.callCtx(readOnly, h.eraser, "erase_data", args); !isErr {
+		t.Fatalf("erased a read-only store: %v", out)
+	}
+	if done := h.call(h.eraser, "erase_data", args); done["erased"].(float64) != 1 || done["local_snapshots"] != "not_configured" {
+		t.Fatalf("done = %v", done)
+	}
+	entity := h.call(h.agentA, "get_entity", map[string]any{"entity_id": "person:1"})
+	if entity["erased_events"].(float64) != 1 || len(entity["history"].([]any)) != 0 {
+		t.Fatalf("entity = %v", entity)
+	}
+	for tool, args := range map[string]map[string]any{
+		"record_fact":  {"entity_id": "person:1", "predicate": "email", "value": "x", "operation_id": "erase-test-3"},
+		"retract_fact": {"entity_id": "person:1", "hash": hash, "reason": "x", "operation_id": "erase-test-4"},
+	} {
+		if out, isErr := h.callRaw(h.agentA, tool, args); !isErr || !strings.Contains(out["error"].(string), "ermanently erased") {
+			t.Fatalf("%s = %v", tool, out)
+		}
+	}
+	undo := h.call(h.agentA, "undo_changes", map[string]any{"actor": "agent-a", "since": "1h"})
+	if undo["count"].(float64) != 1 || !strings.Contains(undo["skipped"].([]any)[0].(map[string]any)["reason"].(string), "permanently erased") {
+		t.Fatalf("undo = %v", undo)
 	}
 }

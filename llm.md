@@ -28,11 +28,12 @@ HTTP API as described below. Never read or edit Stellar Jay's `objects/`,
 
 - `STELLARJAY_URL`: HTTPS origin, without a trailing slash.
 - `STELLARJAY_TOKEN`: bearer token assigned to this agent.
-- Role: `reader`, `writer`, `operator`, or `admin`. `reader`, `writer`, and
+- Role: `reader`, `writer`, `operator`, `eraser`, or `admin`. `reader`, `writer`, and
   `admin` are cumulative. `operator` only manages the catalog and cannot read
   or append facts. Use `operator` for the agent that installs types, and a
   separate `writer` for the agent that appends them. Do not use `admin` for
-  either job.
+  either job. `eraser` reads and permanently erases, and cannot append; no other
+  role can erase.
 
 Never put a token in a URL, payload, log, source file, prompt transcript, or
 idempotency key. Send it only in the `Authorization` header. Use the lowest role
@@ -208,6 +209,25 @@ Do not store plaintext secrets merely because Stellar Jay encrypts payloads. Sto
 secret-manager reference when possible. Event metadata—type, entity ID, actor,
 role, command, time, and graph shape—is not encrypted.
 
+## Permanent erasure
+
+A retraction or an undo keeps the original in history. Erasing removes an
+event's contents for good and cannot be undone. Erase only when someone with the
+authority to decide has asked for it, never to tidy up or to fix a mistake.
+
+1. `POST /v1/erasures/preview` with `entity_ids` or `event_ids`. Put names, email
+   addresses and phone numbers in `mentions` to find them in other events.
+2. Check `events` and `mentions` against what was asked. Earlier facts marked
+   `would_resurface` are included because they would become current again.
+3. `POST /v1/erasures` with the same body and the preview's `plan_id`. After a
+   timeout, repeat the identical request.
+
+An erased event keeps its place and hash, has `erased: true`, and its payload is
+null. Skip it when deriving state. A `stellarjay.erase` event lists what was
+erased in `erased_event_ids`: when you replay one, drop your own copies of those
+events. A write that returns `410 erased` concerns erased data. Stop, and do not
+write the data again under another ID.
+
 ## Named refs
 
 Named refs are durable checkpoints, not mutable facts.
@@ -237,6 +257,8 @@ Handle codes deliberately:
   catalog. Installing a type is an operator action, not a writer retry.
 - `not_found`: refresh the root, cursor, or named-ref assumption.
 - `conflict`: follow the conflict algorithm above.
+- `erased` (HTTP `410`): the entity, or the event this request wrote, was
+  permanently erased. Stop; do not retry.
 - `integrity_error`: stop writes and alert an operator; stored data failed a
   structural, hash, or decryption check.
 - `capacity_exceeded`: an administrative snapshot lacks its configured free
@@ -275,7 +297,8 @@ copy it off-host and retain the data key in a separate failure domain.
 - Read before making a decision; fetch a root immediately before writing.
 - Reuse the same idempotency key and body for an ambiguous retry.
 - Reconcile rather than overwrite when the root changes.
-- Append corrections; never rewrite history.
+- Append corrections; never rewrite history. Use an erasure only when data must
+  be gone for good.
 - Never operate on Stellar Jay storage files directly.
 - Never run multiple Stellar Jay server replicas against the same volume.
 - Never claim that tamper evidence proves a business assertion is true.

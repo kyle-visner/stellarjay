@@ -119,6 +119,10 @@ func (a *API) routes() {
 	a.mux.Handle("POST /v1/events", a.requireMutation(RoleWriter, http.HandlerFunc(a.appendEvent)))
 	a.mux.Handle("GET /v1/refs/{name}", a.require(RoleReader, http.HandlerFunc(a.getNamedRef)))
 	a.mux.Handle("PUT /v1/refs/{name}", a.requireMutation(RoleWriter, http.HandlerFunc(a.putNamedRef)))
+	a.mux.Handle("POST /v1/erasures/preview", a.require(RoleEraser, http.HandlerFunc(a.previewErase)))
+	a.mux.Handle("POST /v1/erasures", a.requireMutation(RoleEraser, http.HandlerFunc(a.erase)))
+	a.mux.Handle("POST /v1/erasures/reopen", a.requireMutation(RoleEraser, http.HandlerFunc(a.reopenEntity)))
+	a.mux.Handle("GET /v1/admin/erasures", a.require(RoleAdmin, http.HandlerFunc(a.exportErasures)))
 	a.mux.Handle("POST /v1/admin/snapshots", a.require(RoleAdmin, http.HandlerFunc(a.snapshot)))
 	a.mux.Handle("POST /v1/admin/verify", a.require(RoleAdmin, http.HandlerFunc(a.verify)))
 	a.mux.Handle("GET /v1/admin/check-root", a.require(RoleAdmin, http.HandlerFunc(a.checkRoot)))
@@ -244,18 +248,21 @@ func (a *API) appendEvent(w http.ResponseWriter, r *http.Request) {
 }
 
 type eventResponse struct {
-	Schema    int             `json:"schema"`
-	EventID   string          `json:"event_id"`
-	Hash      string          `json:"hash"`
-	Type      string          `json:"type"`
-	EntityID  string          `json:"entity_id,omitempty"`
-	Parents   []string        `json:"parents"`
-	Actor     string          `json:"actor"`
-	Role      string          `json:"role"`
-	Command   string          `json:"command"`
-	CreatedAt time.Time       `json:"created_at"`
-	RequestID string          `json:"request_id,omitempty"`
-	Payload   json.RawMessage `json:"payload,omitempty"`
+	Schema    int       `json:"schema"`
+	EventID   string    `json:"event_id"`
+	Hash      string    `json:"hash"`
+	Type      string    `json:"type"`
+	EntityID  string    `json:"entity_id,omitempty"`
+	Parents   []string  `json:"parents"`
+	Actor     string    `json:"actor"`
+	Role      string    `json:"role"`
+	Command   string    `json:"command"`
+	CreatedAt time.Time `json:"created_at"`
+	RequestID string    `json:"request_id,omitempty"`
+	// Erased marks an event whose contents were permanently erased. Its
+	// payload is null.
+	Erased  bool            `json:"erased,omitempty"`
+	Payload json.RawMessage `json:"payload,omitempty"`
 }
 
 func (a *API) events(w http.ResponseWriter, r *http.Request) {
@@ -303,7 +310,7 @@ func (a *API) events(w http.ResponseWriter, r *http.Request) {
 		event := eventResponse{
 			Schema: node.Schema, EventID: node.Hash, Hash: node.Hash, Type: node.Type, EntityID: node.EntityID,
 			Parents: node.Parents, Actor: node.Actor, Role: node.Role, Command: node.Command,
-			CreatedAt: node.CreatedAt, RequestID: node.RequestID,
+			CreatedAt: node.CreatedAt, RequestID: node.RequestID, Erased: node.Erased,
 		}
 		if includePayload {
 			event.Payload = pagePayloads[node.Hash]
@@ -339,6 +346,7 @@ type payloadBatchRequest struct {
 type payloadResponse struct {
 	EventID string          `json:"event_id"`
 	Hash    string          `json:"hash"`
+	Erased  bool            `json:"erased,omitempty"`
 	Payload json.RawMessage `json:"payload"`
 }
 
@@ -382,7 +390,7 @@ func (a *API) eventPayloads(w http.ResponseWriter, r *http.Request) {
 	}{Root: request.Root, Payloads: make([]payloadResponse, 0, len(payloads))}
 	for _, item := range payloads {
 		response.Payloads = append(response.Payloads, payloadResponse{
-			EventID: item.EventID, Hash: item.EventID, Payload: json.RawMessage(item.Payload),
+			EventID: item.EventID, Hash: item.EventID, Erased: item.Erased, Payload: json.RawMessage(item.Payload),
 		})
 	}
 	encoded, err := json.Marshal(response)
@@ -455,35 +463,74 @@ func (a *API) snapshot(w http.ResponseWriter, _ *http.Request) {
 		writeError(w, http.StatusServiceUnavailable, stellarjay.ErrValidation, "snapshot directory is not configured")
 		return
 	}
-	if err := os.MkdirAll(a.backupDir, 0o700); err != nil {
-		writeAPIError(w, err)
-		return
-	}
-	estimate, err := a.store.SnapshotSizeEstimate()
+	info, _, err := a.takeSnapshot()
 	if err != nil {
 		writeAPIError(w, err)
 		return
-	}
-	available, err := a.availableBytes(a.backupDir)
-	if err != nil {
-		writeAPIError(w, err)
-		return
-	}
-	if available < a.snapshotMinFreeBytes || available-a.snapshotMinFreeBytes < estimate {
-		writeError(w, http.StatusInsufficientStorage, stellarjay.ErrCapacity, "insufficient free space for a safe snapshot")
-		return
-	}
-	info, err := a.store.CreateSnapshot(a.backupDir)
-	if err != nil {
-		writeAPIError(w, err)
-		return
-	}
-	if err := a.pruneSnapshots(a.backupDir, a.snapshotRetention); err != nil {
-		a.logger.Error("snapshot retention cleanup failed", "error", err,
-			"snapshot", info.Path, "root", info.Root)
 	}
 	setRequestAudit(w, "snapshot", "created", info.Root, info.Nodes)
 	writeJSON(w, http.StatusCreated, info)
+}
+
+// takeSnapshot writes a snapshot and applies retention. Archives from before the
+// last erasure may hold erased contents, so they go whatever the retention.
+// clean reports whether all cleanup succeeded. Callers hold snapshotMu.
+func (a *API) takeSnapshot() (info stellarjay.SnapshotInfo, clean bool, err error) {
+	if err := os.MkdirAll(a.backupDir, 0o700); err != nil {
+		return info, false, err
+	}
+	estimate, err := a.store.SnapshotSizeEstimate()
+	if err != nil {
+		return info, false, err
+	}
+	available, err := a.availableBytes(a.backupDir)
+	if err != nil {
+		return info, false, err
+	}
+	if available < a.snapshotMinFreeBytes || available-a.snapshotMinFreeBytes < estimate {
+		return info, false, &stellarjay.AppError{Code: stellarjay.ErrCapacity, Message: "insufficient free space for a safe snapshot"}
+	}
+	// Read before the snapshot: an erasure during it must not remove it.
+	erasedAt := a.store.LastErasure()
+	info, err = a.store.CreateSnapshot(a.backupDir)
+	if err != nil {
+		return info, false, err
+	}
+	clean = true
+	if err := removeSnapshotsBefore(a.backupDir, erasedAt); err != nil {
+		clean = false
+		a.logger.Error("removing snapshots from before an erasure failed", "error", err,
+			"snapshot", info.Path, "root", info.Root)
+	}
+	if err := a.pruneSnapshots(a.backupDir, a.snapshotRetention); err != nil {
+		clean = false
+		a.logger.Error("snapshot retention cleanup failed", "error", err,
+			"snapshot", info.Path, "root", info.Root)
+	}
+	return info, clean, nil
+}
+
+// removeSnapshotsBefore deletes managed archives written before cutoff.
+func removeSnapshotsBefore(dir string, cutoff time.Time) error {
+	if cutoff.IsZero() {
+		return nil
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return err
+	}
+	var failures []error
+	for _, entry := range entries {
+		stamp := strings.TrimSuffix(snapshotStamp(entry.Name()), ".tar.gz")
+		taken, err := time.Parse(stellarjay.SnapshotTimeFormat, stamp)
+		if err != nil || !entry.Type().IsRegular() || !taken.Before(cutoff) {
+			continue
+		}
+		if err := os.Remove(filepath.Join(dir, entry.Name())); err != nil {
+			failures = append(failures, err)
+		}
+	}
+	return errors.Join(failures...)
 }
 
 // snapshotStamp returns the timestamp part of a managed archive name, or "" when
@@ -659,6 +706,8 @@ func writeAPIError(w http.ResponseWriter, err error) {
 			status = http.StatusConflict
 		case stellarjay.ErrIntegrity:
 			status = http.StatusInternalServerError
+		case stellarjay.ErrErased:
+			status = http.StatusGone
 		case stellarjay.ErrCapacity:
 			status = http.StatusInsufficientStorage
 		}
