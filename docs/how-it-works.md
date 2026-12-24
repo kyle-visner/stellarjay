@@ -140,6 +140,27 @@ overdue, err := v.Query(view.Query{
 - `History` lists every fact about one entity and how each one stands now.
 - `Open` rebuilds the view from the store, so there is nothing extra to back up.
   The view holds decrypted values in the memory of the process that opened it.
+
+### Undo
+
+A view can preview an undo and then do it:
+
+```go
+request := view.UndoRequest{EventIDs: []string{eventID}, Reason: "wrong number"}
+plan, err := v.PlanUndo(request)
+if err != nil { /* handle error */ }
+// plan.Changes holds each current value before and after.
+result, err := v.Undo(stellarjay.Context{Actor: "ada"}, request, plan.PlanID)
+```
+
+- Select single events, everything one author wrote since a time, or everything
+  after a checkpoint. `After` with a checkpoint's root restores that checkpoint.
+- The undo does exactly what the plan showed. If a later write would change its
+  effect, it is refused and nothing is written.
+- Undoing many changes is one write, all or none.
+- An undo is a new event with its own author and reason, so it shows in `History`
+  and can be undone. Pass `result.Retractions` as the `EventIDs` to take it back.
+- It follows the same rules as the `undo_changes` tool of the MCP server.
  
 
 To erase permanently from an embedded store, call `PlanErase`, show or check the

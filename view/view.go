@@ -349,6 +349,15 @@ func (v *View) refold(ent *entity) error {
 }
 
 func (v *View) fold(group []*entity) (map[string]*facts.Entity, error) {
+	events, err := v.events(group)
+	if err != nil {
+		return nil, err
+	}
+	return facts.Fold(events), nil
+}
+
+// events reads every fact event of a group from the store, in chain order.
+func (v *View) events(group []*entity) ([]facts.Event, error) {
 	type source struct {
 		eventRef
 		entityID string
@@ -370,7 +379,7 @@ func (v *View) fold(group []*entity) (map[string]*facts.Entity, error) {
 			Hash: from.hash, EntityID: from.entityID, Actor: node.Actor, CreatedAt: node.CreatedAt, Payload: payload,
 		})
 	}
-	return facts.Fold(events), nil
+	return events, nil
 }
 
 func (e *entity) setFacts(current map[string]Fact) {
