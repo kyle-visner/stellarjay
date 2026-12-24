@@ -217,10 +217,11 @@ ciphertext means every node hash changes, including roots held by named refs.
    export a new snapshot.
 5. Request hashes are sealed again under the new key, including those recorded
    by earlier versions. Named refs are translated automatically. Translate external replay checkpoints
-   through `hash_map` or force a cold replay. Payload bytes are deliberately not
-   rewritten, so domain fields such as `supersedes` still contain source hashes;
-   consumers must retain the map when resolving them or append explicit mapping
-   facts after cutover. Resolve all ambiguous pre-cutover writes and never retry
+   through `hash_map` or force a cold replay. The `supersedes` and `retracts`
+   fields of each payload are rewritten to the new hashes, so corrected and
+   undone facts stay that way. The rest of each payload is copied as it is:
+   translate an event hash recorded anywhere else, such as in `evidence`,
+   through the map. Resolve all ambiguous pre-cutover writes and never retry
    an old idempotency key against the migrated store.
 6. Set the minimum-root pin to the destination root, then cut over traffic.
    Retain the source read-only under incident policy and remove temporary key

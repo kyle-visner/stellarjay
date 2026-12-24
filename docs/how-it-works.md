@@ -89,6 +89,39 @@ root, err := store.Append(stellarjay.Context{Actor: "agent"}, stellarjay.AppendO
 `OpenStore` is a local-development convenience that co-locates the key and data.
 Production processes must use `OpenStoreWithDataKey`; the server enforces this.
 
+### Lists and search
+
+Package `view` keeps the current state of a store in memory, so a Go program can
+list, search, filter and sort it:
+
+```go
+v, err := view.Open(store)
+if err != nil { /* handle error */ }
+overdue, err := v.Query(view.Query{
+    EntityPrefix: "business:",
+    Search:       "harbor",
+    Where: []view.Filter{
+        {Field: "membership.status", Op: view.Is, Value: "active"},
+        {Field: "dues.balance", Op: view.More, Value: 0},
+    },
+    Sort:  []view.Order{{Field: "details.name"}},
+    Limit: 50,
+})
+```
+
+- A record is one entity with the fact in force for each predicate, following the
+  same correction and retraction rules as everything else. Each value carries its
+  event, its author and its time.
+- A field is a predicate, or a predicate and the keys inside its value:
+  `membership.status`.
+- Search finds every word in any order, and a phone number however it is written.
+- The view reads new events before it answers, so a query sees every write that
+  finished before it. Undone and erased facts leave it the same way.
+- `History` lists every fact about one entity and how each one stands now.
+- `Open` rebuilds the view from the store, so there is nothing extra to back up.
+  The view holds decrypted values in the memory of the process that opened it.
+ 
+
 To erase permanently from an embedded store, call `PlanErase`, show or check the
 plan, then pass its `PlanID` to `Erase`:
 

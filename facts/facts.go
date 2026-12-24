@@ -1,7 +1,7 @@
 // Package facts folds business-fact events into current state, following the
-// payload conventions in llm.md. Stellar Jay stores events and never builds
-// state itself; every reader that needs "what is true now" uses this fold, so
-// they all agree on how corrections and retractions apply.
+// payload conventions in llm.md. The store holds events only; every reader that
+// needs "what is true now", package view included, uses this fold, so they all
+// agree on how corrections and retractions apply.
 package facts
 
 import (

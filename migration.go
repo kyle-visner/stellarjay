@@ -1,6 +1,7 @@
 package stellarjay
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -21,7 +22,11 @@ type KeyMigrationInfo struct {
 
 // MigrateDataKey decrypts the complete source history and writes an equivalent
 // history to a new, previously nonexistent directory using newEncodedKey. The
-// source is held read-only for the duration. Callers must keep the service
+// supersedes and retracts fields of a payload are rewritten to the new hash of
+// the event they name, so corrections and undos keep their effect; everything
+// else in a payload is copied as it is.
+//
+// The source is held read-only for the duration. Callers must keep the service
 // offline so the returned destination is a complete cutover point. If only the
 // final destination close fails, the completed destination is preserved and the
 // populated result is returned alongside the error for operator verification.
@@ -117,6 +122,10 @@ func (s *Store) migrateDataKey(
 		if err != nil {
 			return KeyMigrationInfo{}, err
 		}
+		payload, err = translateReferences(payload, rootMap)
+		if err != nil {
+			return KeyMigrationInfo{}, appErr(ErrIntegrity, "payload of event %s: %v", hash, err)
+		}
 		// The destination seals each request hash again under the new key, so
 		// neither an unkeyed hash nor one sealed under the old key is copied.
 		newHash, err := destination.appendMigrated(Context{Actor: node.Actor, Role: node.Role}, AppendOptions{
@@ -165,4 +174,45 @@ func (s *Store) migrateDataKey(
 	}
 	destinationOpen = false
 	return result, nil
+}
+
+// translateReferences replaces the hash in a payload's top-level supersedes and
+// retracts fields with that event's hash in the new store. Fields are matched
+// the way package facts decodes them, ignoring case and allowing repeats. A
+// value that names no migrated event is left alone, and every other byte is
+// kept, so key order and number precision survive.
+func translateReferences(payload []byte, hashes map[string]string) ([]byte, error) {
+	dec := json.NewDecoder(bytes.NewReader(payload))
+	if tok, err := dec.Token(); err != nil {
+		return nil, err
+	} else if tok != json.Delim('{') {
+		return payload, nil
+	}
+	var out []byte
+	copied := 0
+	for dec.More() {
+		key, err := dec.Token()
+		if err != nil {
+			return nil, err
+		}
+		var value json.RawMessage
+		if err := dec.Decode(&value); err != nil {
+			return nil, err
+		}
+		name, _ := key.(string)
+		if !strings.EqualFold(name, "supersedes") && !strings.EqualFold(name, "retracts") {
+			continue
+		}
+		var old string
+		if json.Unmarshal(value, &old) != nil || hashes[old] == "" {
+			continue
+		}
+		end := int(dec.InputOffset())
+		out = append(out, payload[copied:end-len(value)]...)
+		out = append(out, '"')
+		out = append(out, hashes[old]...)
+		out = append(out, '"')
+		copied = end
+	}
+	return append(out, payload[copied:]...), nil
 }

@@ -201,3 +201,23 @@ func corruptNode(t *testing.T, store *Store, hash string) {
 		t.Fatal(err)
 	}
 }
+
+func TestTranslateReferences(t *testing.T) {
+	hashes := map[string]string{"old1": "new1", "old2": "new2"}
+	for name, tc := range map[string]struct{ in, want string }{
+		"both fields":     {`{"supersedes":"old1","retracts":"old2"}`, `{"supersedes":"new1","retracts":"new2"}`},
+		"other bytes":     {`{"z":1.10,"retracts" : "old1" ,"a":12345678901234567890}`, `{"z":1.10,"retracts" : "new1" ,"a":12345678901234567890}`},
+		"case and repeat": {`{"Retracts":"x","retracts":"old1","RETRACTS":"old2"}`, `{"Retracts":"x","retracts":"new1","RETRACTS":"new2"}`},
+		"escaped":         {`{"retracts":"\u006fld1"}`, `{"retracts":"new1"}`},
+		"unknown hash":    {`{"retracts":"elsewhere"}`, `{"retracts":"elsewhere"}`},
+		"not a string":    {`{"retracts":["old1"],"supersedes":null}`, `{"retracts":["old1"],"supersedes":null}`},
+		"nested or value": {`{"value":{"retracts":"old1"},"ref":"old1"}`, `{"value":{"retracts":"old1"},"ref":"old1"}`},
+		"not an object":   {`["retracts","old1"]`, `["retracts","old1"]`},
+		"erased":          {`null`, `null`},
+	} {
+		got, err := translateReferences([]byte(tc.in), hashes)
+		if err != nil || string(got) != tc.want {
+			t.Errorf("%s: got %s, %v; want %s", name, got, err, tc.want)
+		}
+	}
+}
