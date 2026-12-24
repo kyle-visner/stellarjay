@@ -207,3 +207,31 @@ func Withdrawn(events []Event) map[string]string {
 	}
 	return withdrawnBy
 }
+
+// Reversals decides what an undo of the selected events has to retract. events
+// are given in chain order. reverse lists the hashes to retract, newest first.
+// already maps each selected event that a retraction outside the undo has
+// withdrawn to that retraction. Selected events that are not facts are in
+// neither.
+//
+// A selected retraction is settled before the fact it withdrew. When both are
+// selected, both are reversed, or undoing the retraction would bring the fact
+// back.
+func Reversals(events []Event, selected map[string]bool) (reverse []string, already map[string]string) {
+	withdrawn := Withdrawn(events)
+	already = map[string]string{}
+	reversing := map[string]bool{}
+	for i := len(events) - 1; i >= 0; i-- {
+		hash := events[i].Hash
+		if !selected[hash] || !IsFact(events[i].Payload) {
+			continue
+		}
+		if by := withdrawn[hash]; by != "" && !reversing[by] {
+			already[hash] = by
+			continue
+		}
+		reversing[hash] = true
+		reverse = append(reverse, hash)
+	}
+	return reverse, already
+}

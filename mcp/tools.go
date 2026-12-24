@@ -690,7 +690,11 @@ func undoChanges(ctx context.Context, c *client.Client, raw json.RawMessage) (an
 	if err != nil {
 		return nil, err
 	}
-	withdrawn := facts.Withdrawn(toFactEvents(evs))
+	selected := make(map[string]bool, len(targets))
+	for _, ev := range targets {
+		selected[ev.EventID] = true
+	}
+	_, already := facts.Reversals(toFactEvents(evs), selected)
 	payloads := make(map[string]json.RawMessage, len(evs))
 	for _, ev := range evs {
 		payloads[ev.EventID] = ev.Payload
@@ -698,11 +702,6 @@ func undoChanges(ctx context.Context, c *client.Client, raw json.RawMessage) (an
 
 	var plan []reversal
 	var skips []skipped
-	// planned holds the events this undo reverses. Targets are walked newest
-	// first, so a retraction is settled before the fact it withdrew: when that
-	// retraction is reversed here, the fact is reversed too, or it would come
-	// back.
-	planned := map[string]bool{}
 	for i := len(targets) - 1; i >= 0; i-- {
 		ev := targets[i]
 		payload := payloads[ev.EventID]
@@ -711,8 +710,8 @@ func undoChanges(ctx context.Context, c *client.Client, raw json.RawMessage) (an
 			skips = append(skips, skipped{Hash: ev.EventID, EntityID: ev.EntityID, Type: ev.Type, Reason: "permanently erased; it cannot be undone"})
 		case !facts.IsFact(payload):
 			skips = append(skips, skipped{Hash: ev.EventID, EntityID: ev.EntityID, Type: ev.Type, Reason: "not a fact event; undo it with the tool that wrote it"})
-		case withdrawn[ev.EventID] != "" && !planned[withdrawn[ev.EventID]]:
-			skips = append(skips, skipped{Hash: ev.EventID, EntityID: ev.EntityID, Type: ev.Type, Reason: "already reversed by " + withdrawn[ev.EventID]})
+		case already[ev.EventID] != "":
+			skips = append(skips, skipped{Hash: ev.EventID, EntityID: ev.EntityID, Type: ev.Type, Reason: "already reversed by " + already[ev.EventID]})
 		default:
 			var p facts.Payload
 			_ = json.Unmarshal(payload, &p)
@@ -723,7 +722,6 @@ func undoChanges(ctx context.Context, c *client.Client, raw json.RawMessage) (an
 				kind = "correction"
 			}
 			plan = append(plan, reversal{Hash: ev.EventID, EntityID: ev.EntityID, Kind: kind, Predicate: p.Predicate, Value: p.Value, CreatedAt: ev.CreatedAt})
-			planned[ev.EventID] = true
 		}
 	}
 	if plan == nil {
