@@ -179,7 +179,8 @@ ciphertext means every node hash changes, including roots held by named refs.
    roots, counts, and the complete `hash_map`. Start the destination with the new
    external key, run admin verify, compare counts and representative facts, and
    export a new snapshot.
-5. Named refs are translated automatically. Translate external replay checkpoints
+5. Request hashes are sealed again under the new key, including those recorded
+   by earlier versions. Named refs are translated automatically. Translate external replay checkpoints
    through `hash_map` or force a cold replay. Payload bytes are deliberately not
    rewritten, so domain fields such as `supersedes` still contain source hashes;
    consumers must retain the map when resolving them or append explicit mapping

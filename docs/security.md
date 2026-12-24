@@ -11,7 +11,8 @@
   fail closed at their expiry boundary.
 - AES-256-GCM protects payload confidentiality and authenticity on data and
   backup volumes. The external data key is excluded from hosted storage and
-  snapshots.
+  snapshots. The hash that recognises a retried write is keyed from the same
+  data key.
 - Content hashes and parent links expose modification of nodes reachable from
   the current root. An off-host root pin can be checked against live history.
 - Payloads are omitted from normal replay unless the reader explicitly requests
