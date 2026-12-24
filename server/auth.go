@@ -12,6 +12,8 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/kyle-visner/stellarjay"
 )
 
 type Role int
@@ -23,6 +25,9 @@ const (
 	// RoleOperator manages the catalog only. It is not on the cumulative
 	// reader/writer/admin ladder and cannot append facts.
 	RoleOperator
+	// RoleEraser reads and erases permanently. It cannot append facts, and no
+	// other role, admin included, can erase.
+	RoleEraser
 )
 
 func (r Role) String() string {
@@ -35,6 +40,8 @@ func (r Role) String() string {
 		return "admin"
 	case RoleOperator:
 		return "operator"
+	case RoleEraser:
+		return stellarjay.EraserRole
 	default:
 		return "unknown"
 	}
@@ -50,8 +57,10 @@ func parseRole(raw string) (Role, error) {
 		return RoleAdmin, nil
 	case "operator":
 		return RoleOperator, nil
+	case stellarjay.EraserRole:
+		return RoleEraser, nil
 	default:
-		return 0, fmt.Errorf("role must be reader, writer, admin, or operator")
+		return 0, fmt.Errorf("role must be reader, writer, admin, operator, or eraser")
 	}
 }
 

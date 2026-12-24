@@ -12,6 +12,9 @@ import (
 	"time"
 )
 
+// SnapshotTimeFormat is the UTC timestamp in the name of a managed snapshot.
+const SnapshotTimeFormat = "20060102T150405.000000000Z"
+
 type SnapshotInfo struct {
 	Path      string    `json:"path"`
 	Root      string    `json:"root"`
@@ -31,7 +34,9 @@ type snapshotManifest struct {
 // encrypted nodes and refs. Encryption keys are deliberately excluded so a
 // copied backup is not sufficient to decrypt the data.
 func (s *Store) Snapshot(dest string) (SnapshotInfo, error) {
-	s.mu.RLock()
+	if err := s.lockForSnapshot(); err != nil {
+		return SnapshotInfo{}, err
+	}
 	defer s.mu.RUnlock()
 	return s.snapshot(dest, s.now().UTC())
 }
@@ -39,16 +44,37 @@ func (s *Store) Snapshot(dest string) (SnapshotInfo, error) {
 // CreateSnapshot creates a timestamped snapshot in dir. The filename and
 // manifest timestamp are derived from the same store clock reading.
 func (s *Store) CreateSnapshot(dir string) (SnapshotInfo, error) {
-	s.mu.RLock()
+	if err := s.lockForSnapshot(); err != nil {
+		return SnapshotInfo{}, err
+	}
 	defer s.mu.RUnlock()
 	created := s.now().UTC()
-	name := fmt.Sprintf("stellarjay-%s.tar.gz", created.Format("20060102T150405.000000000Z"))
+	name := fmt.Sprintf("stellarjay-%s.tar.gz", created.Format(SnapshotTimeFormat))
 	info, err := s.snapshot(filepath.Join(dir, name), created)
 	if err != nil {
 		return SnapshotInfo{}, err
 	}
 	info.Path = name
 	return info, nil
+}
+
+// lockForSnapshot takes the read lock with no erasure left unfinished. An
+// archive written in between would keep erased contents, and its timestamp would
+// place it after the erasure. On error the lock is not held.
+func (s *Store) lockForSnapshot() error {
+	for {
+		s.mu.RLock()
+		if len(s.pendingErasures()) == 0 {
+			return nil
+		}
+		s.mu.RUnlock()
+		s.mu.Lock()
+		err := s.finishErasures()
+		s.mu.Unlock()
+		if err != nil {
+			return fmt.Errorf("finish recorded erasures before the snapshot: %w", err)
+		}
+	}
 }
 
 // SnapshotSizeEstimate returns a conservative estimate of the temporary free
