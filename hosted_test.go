@@ -483,7 +483,7 @@ func TestBDDRequestIndexRebuildsAndAvoidsHistoryScanOnReplay(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer store.Close()
-	if record, ok := store.requestIndex["request-one"]; !ok || record.Hash != first || record.RequestHash != "content-one" {
+	if record, ok := store.requestIndex["request-one"]; !ok || record.Hash != first || !store.requestHashMatches(record.RequestHash, "request-one", "content-one") {
 		t.Fatalf("request index was not rebuilt: %#v, %v", record, ok)
 	}
 

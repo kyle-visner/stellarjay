@@ -43,7 +43,10 @@ Every hosted write carries two independent safety controls:
 2. `Idempotency-Key` identifies one logical operation for one credential. The
    server hashes the credential ID plus key into the node. Retrying identical
    content returns the original node, even after later events; using the same key
-   for different content returns `409 conflict`.
+   for different content returns `409 conflict`. The node stores the content
+   check as an HMAC-SHA-256 keyed from the data key, so checking a guess at
+   a payload requires the key. Retries of events recorded by earlier versions
+   still replay.
 
 The authenticated credential supplies the node's actor and role. Clients cannot
 claim another identity in the request body.

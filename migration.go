@@ -102,6 +102,8 @@ func (s *Store) migrateDataKey(
 		if err != nil {
 			return KeyMigrationInfo{}, err
 		}
+		// The destination seals each request hash again under the new key, so
+		// neither an unkeyed hash nor one sealed under the old key is copied.
 		newHash, err := destination.AppendAt(Context{Actor: node.Actor, Role: node.Role}, AppendOptions{
 			Type: node.Type, EntityID: node.EntityID, Command: node.Command,
 			Payload: json.RawMessage(payload), CreatedAt: node.CreatedAt,

@@ -3,6 +3,7 @@ package stellarjay
 import (
 	"crypto/aes"
 	"crypto/cipher"
+	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
@@ -19,6 +20,10 @@ import (
 )
 
 const schemaVersion = 1
+
+// sealedRequestHashPrefix marks a request hash that was sealed with the data
+// key. Hashes written before sealing have no such prefix.
+const sealedRequestHashPrefix = "hmac-sha256:"
 
 type ErrorCode string
 
@@ -389,11 +394,8 @@ func (s *Store) AppendIdempotent(ctx Context, opts AppendOptions, expectedRoot, 
 	defer s.mu.Unlock()
 
 	if record, ok := s.requestIndex[requestID]; ok {
-		if record.RequestHash == requestHash {
-			return record.Hash, true, nil
-		}
-		for _, equivalent := range equivalentHashes {
-			if equivalent != "" && record.RequestHash == equivalent {
+		for _, candidate := range append([]string{requestHash}, equivalentHashes...) {
+			if candidate != "" && s.requestHashMatches(record.RequestHash, requestID, candidate) {
 				return record.Hash, true, nil
 			}
 		}
@@ -404,6 +406,27 @@ func (s *Store) AppendIdempotent(ctx Context, opts AppendOptions, expectedRoot, 
 	opts.RequestHash = requestHash
 	hash, err := s.append(ctx, opts, &expectedRoot)
 	return hash, false, err
+}
+
+// sealRequestHash binds a request hash to its request ID under a key derived
+// from the data key. The stored value is readable without the data key, and an
+// unkeyed hash of a short payload could be matched by guessing the payload.
+func (s *Store) sealRequestHash(requestID, requestHash string) string {
+	derive := hmac.New(sha256.New, s.key)
+	derive.Write([]byte("stellarjay request hash v1"))
+	mac := hmac.New(sha256.New, derive.Sum(nil))
+	mac.Write([]byte(requestID + "\x00" + requestHash))
+	return sealedRequestHashPrefix + hex.EncodeToString(mac.Sum(nil))
+}
+
+// requestHashMatches compares a caller's request hash with a stored one.
+// Events recorded before sealing keep their unkeyed hash, because it is part of
+// their content address, and still replay.
+func (s *Store) requestHashMatches(stored, requestID, requestHash string) bool {
+	if strings.HasPrefix(stored, sealedRequestHashPrefix) {
+		return hmac.Equal([]byte(stored), []byte(s.sealRequestHash(requestID, requestHash)))
+	}
+	return stored == requestHash
 }
 
 func (s *Store) append(ctx Context, opts AppendOptions, expectedRoot *string) (string, error) {
@@ -434,6 +457,9 @@ func (s *Store) append(ctx Context, opts AppendOptions, expectedRoot *string) (s
 	sealed, err := encryptPayload(s.key, raw)
 	if err != nil {
 		return "", err
+	}
+	if opts.RequestHash != "" {
+		opts.RequestHash = s.sealRequestHash(opts.RequestID, opts.RequestHash)
 	}
 	created := opts.CreatedAt
 	if created.IsZero() {

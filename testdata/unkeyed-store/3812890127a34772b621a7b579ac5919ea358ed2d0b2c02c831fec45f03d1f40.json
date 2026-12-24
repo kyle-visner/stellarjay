@@ -1,0 +1,17 @@
+{
+  "schema": 1,
+  "hash": "sha256:3812890127a34772b621a7b579ac5919ea358ed2d0b2c02c831fec45f03d1f40",
+  "type": "fact",
+  "parents": [],
+  "sealed_payload": {
+    "algorithm": "AES-256-GCM",
+    "nonce": "HL/mNX+g55RxSCfy",
+    "ciphertext": "mdJ+wwd++mluU0sxg58oGjJGQVQEXb18NMuMOjqho8mDKm2t"
+  },
+  "actor": "agent",
+  "role": "writer",
+  "command": "remember",
+  "created_at": "2026-12-01T00:00:00Z",
+  "request_id": "request-1",
+  "request_hash": "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+}
