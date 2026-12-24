@@ -869,6 +869,21 @@ func (s *Store) NodePayload(node Node) ([]byte, error) {
 	return s.nodePayload(node)
 }
 
+// Event returns one event of the current history with its plaintext payload.
+func (s *Store) Event(hash string) (Node, []byte, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if _, ok := s.historyIndex[hash]; !ok {
+		return Node{}, nil, appErr(ErrNotFound, "event was not found in the current history")
+	}
+	node, err := s.readNode(hash)
+	if err != nil {
+		return Node{}, nil, err
+	}
+	payload, err := s.nodePayload(node)
+	return node, payload, err
+}
+
 func (s *Store) nodePayload(node Node) ([]byte, error) {
 	if _, erased := s.erasureOf(node.Hash); erased {
 		return append([]byte(nil), erasedPayload...), nil
